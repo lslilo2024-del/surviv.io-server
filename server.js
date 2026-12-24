@@ -1,20 +1,94 @@
-From: <Saved by Blink>
-Snapshot-Content-Location: data:text/html,<textarea style="width:100%;height:100%;border:none;outline:none;font-family:monospace;"></textarea>
-Subject: 
-Date: Wed, 23 Dec 2026 16:01:51 GMT
-MIME-Version: 1.0
-Content-Type: multipart/related;
-	type="text/html";
-	boundary="----MultipartBoundary--nmOFnVRMCa7ppJbQ771mIea7ce5KNIKPhksTjBunQl----"
+const http = require("http");
+const WebSocket = require("ws");
 
+const PORT = process.env.PORT || 3000;
 
-------MultipartBoundary--nmOFnVRMCa7ppJbQ771mIea7ce5KNIKPhksTjBunQl----
-Content-Type: text/html
-Content-ID: <frame-0DAE8A4BB202C02568D072F8F19907F1@mhtml.blink>
-Content-Transfer-Encoding: quoted-printable
-Content-Location: data:text/html,<textarea style="width:100%;height:100%;border:none;outline:none;font-family:monospace;"></textarea>
+const server = http.createServer((req, res) => {
+  res.writeHead(200, { "Content-Type": "text/plain" });
+  res.end("Multiplayer WebSocket Server is Online!");
+});
 
-<html><head><meta http-equiv=3D"Content-Type" content=3D"text/html; charset=
-=3Dwindows-1252"></head><body><textarea style=3D"width:100%;height:100%;bor=
-der:none;outline:none;font-family:monospace;"></textarea></body></html>
-------MultipartBoundary--nmOFnVRMCa7ppJbQ771mIea7ce5KNIKPhksTjBunQl------
+const wss = new WebSocket.Server({ server });
+
+const players = {};
+let nextPlayerId = 1;
+
+wss.on("connection", (ws) => {
+  const playerId = "player_" + nextPlayerId++;
+  
+  players[playerId] = {
+    id: playerId,
+    x: 1000,
+    y: 1000,
+    angle: 0,
+    skin: "default",
+    hp: 200
+  };
+
+  console.log(`${playerId} connected. Total players: ${Object.keys(players).length}`);
+
+  ws.send(JSON.stringify({
+    type: "init",
+    id: playerId,
+    players: players
+  }));
+
+  broadcast({
+    type: "playerJoined",
+    player: players[playerId]
+  }, ws);
+
+  ws.on("message", (rawMessage) => {
+    try {
+      const data = JSON.parse(rawMessage);
+
+      if (data.type === "update" && players[playerId]) {
+        players[playerId].x = data.x;
+        players[playerId].y = data.y;
+        players[playerId].angle = data.angle;
+        if (data.skin) players[playerId].skin = data.skin;
+        if (data.hp !== undefined) players[playerId].hp = data.hp;
+
+        broadcast({
+          type: "playerMoved",
+          player: players[playerId]
+        }, ws);
+      }
+
+      if (data.type === "shoot") {
+        broadcast({
+          type: "playerShot",
+          id: playerId,
+          x: data.x,
+          y: data.y,
+          angle: data.angle,
+          weapon: data.weapon
+        }, ws);
+      }
+    } catch (err) {
+      console.error("Invalid message received:", err);
+    }
+  });
+
+  ws.on("close", () => {
+    console.log(`${playerId} disconnected.`);
+    delete players[playerId];
+    broadcast({
+      type: "playerLeft",
+      id: playerId
+    });
+  });
+});
+
+function broadcast(data, excludeWs = null) {
+  const msg = JSON.stringify(data);
+  wss.clients.forEach((client) => {
+    if (client !== excludeWs && client.readyState === WebSocket.OPEN) {
+      client.send(msg);
+    }
+  });
+}
+
+server.listen(PORT, () => {
+  console.log(`Server listening on port ${PORT}`);
+});
