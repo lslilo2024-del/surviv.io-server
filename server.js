@@ -20,6 +20,11 @@ function generateRoomCode() {
   return rooms[code] ? generateRoomCode() : code;
 }
 
+function sanitizeName(rawName, fallbackId) {
+  const clean = String(rawName || "").replace(/[^\w\s\-!.]/g, "").trim().slice(0, 16);
+  return clean || ("Player " + fallbackId.slice(0, 4).toUpperCase());
+}
+
 function broadcastToRoom(roomCode, payload, excludeId) {
   const room = rooms[roomCode];
   if (!room) return;
@@ -63,7 +68,7 @@ wss.on("connection", ws => {
       joinedRoom = roomCode;
       const newPlayer = {
         id: playerId,
-        name: "Player " + playerId.slice(0, 4).toUpperCase(),
+        name: sanitizeName(data.name, playerId),
         x: 5400, y: 5400, angle: 0,
         skin: data.skin || "default",
         fistItem: data.fistItem || "none",
@@ -88,7 +93,7 @@ wss.on("connection", ws => {
       joinedRoom = code;
       const newPlayer = {
         id: playerId,
-        name: "Player " + playerId.slice(0, 4).toUpperCase(),
+        name: sanitizeName(data.name, playerId),
         x: 5400, y: 5400, angle: 0,
         skin: data.skin || "default",
         fistItem: data.fistItem || "none",
@@ -106,6 +111,7 @@ wss.on("connection", ws => {
     } else if (data.type === "update" && joinedRoom && rooms[joinedRoom]) {
       const p = rooms[joinedRoom].players[playerId];
       if (p) {
+        p.name = sanitizeName(data.name, playerId);
         p.x = data.x; p.y = data.y; p.angle = data.angle;
         p.skin = data.skin || p.skin;
         p.fistItem = data.fistItem || p.fistItem;
