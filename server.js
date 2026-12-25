@@ -2,46 +2,72 @@ const http = require("http");
 const WebSocket = require("ws");
 
 const PORT = process.env.PORT || 3000;
+
+// HTTP server with /health endpoint for Render uptime checks
 const server = http.createServer((req, res) => {
+  if (req.url === "/health") {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    return res.end("OK");
+  }
   res.writeHead(200, { "Content-Type": "text/plain" });
-  res.end("SURVIVAL.IO Multiplayer Server Running");
+  res.end("SURVIVAL.IO WebSocket Server Running");
 });
 
-const wss = new WebSocket.Server({ server });
+const wss = new WebSocket.Server({ server, perMessageDeflate: false });
 const rooms = new Map();
 
 function generateRoomCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let code = "";
-  for (let i = 0; i < 5; i++) code += chars[Math.floor(Math.random() * chars.length)];
+  for (let i = 0; i < 5; i++) {
+    code += chars[Math.floor(Math.random() * chars.length)];
+  }
   return rooms.has(code) ? generateRoomCode() : code;
 }
 
-function broadcastToRoom(room, payloadObj, excludeId = null) {
-  const msg = JSON.stringify(payloadObj);
-  for (const [id, client] of room.clients.entries()) {
-    if (id !== excludeId && client.ws.readyState === WebSocket.OPEN) {
-      client.ws.send(msg);
+function generateId() {
+  return Math.random().toString(36).substring(2, 10);
+}
+
+function broadcast(room, payloadStr, excludeWs = null) {
+  for (const client of room.clients) {
+    if (client !== excludeWs && client.readyState === WebSocket.OPEN) {
+      client.send(payloadStr);
     }
   }
 }
 
-function assignNewHost(room) {
-  const nextEntry = room.clients.entries().next().value;
-  if (!nextEntry) {
-    rooms.delete(room.code);
-    return;
+function removePlayerFromRoom(ws) {
+  const code = ws.roomCode;
+  if (!code || !rooms.has(code)) return;
+  const room = rooms.get(code);
+  room.clients.delete(ws);
+  delete room.players[ws.playerId];
+
+  if (room.clients.size === 0) {
+    rooms.delete(code);
+  } else {
+    broadcast(room, JSON.stringify({ type: "playerLeft", id: ws.playerId }));
   }
-  const [newHostId, client] = nextEntry;
-  room.hostId = newHostId;
-  if (client.ws.readyState === WebSocket.OPEN) {
-    client.ws.send(JSON.stringify({ type: "hostAssigned", hostId: newHostId }));
-  }
+  ws.roomCode = null;
 }
 
+// Garbage-collect stale rooms every 5 minutes to prevent Render RAM leaks
+setInterval(() => {
+  const now = Date.now();
+  for (const [code, room] of rooms.entries()) {
+    if (room.clients.size === 0 || now - room.lastActivity > 30 * 60 * 1000) {
+      rooms.delete(code);
+    }
+  }
+}, 5 * 60 * 1000);
+
 wss.on("connection", (ws) => {
-  const playerId = Math.random().toString(36).slice(2, 10);
-  let activeRoomCode = null;
+  ws.playerId = generateId();
+  ws.roomCode = null;
+  ws.isAlive = true;
+
+  ws.on("pong", () => { ws.isAlive = true; });
 
   ws.on("message", (raw) => {
     let data;
@@ -52,17 +78,16 @@ wss.on("connection", (ws) => {
     }
 
     if (data.type === "createRoom") {
+      removePlayerFromRoom(ws);
       const code = generateRoomCode();
-      const seed = Math.floor(Math.random() * 2000000000) + 1;
+      const seed = Math.floor(Math.random() * 2147483646) + 1;
       const playerObj = {
-        id: playerId,
+        id: ws.playerId,
         name: String(data.name || "Survivor").slice(0, 16),
         skin: data.skin || "default",
         fistItem: data.fistItem || "none",
-        x: 0,
-        y: 0,
-        vx: 0,
-        vy: 0,
+        x: 5400,
+        y: 5400,
         angle: 0,
         weapon: "fists",
         layer: "surface",
@@ -73,44 +98,39 @@ wss.on("connection", (ws) => {
       const room = {
         code,
         seed,
-        hostId: playerId,
-        clients: new Map([[playerId, { ws, player: playerObj }]]),
-        destroyedCrates: [],
-        destroyedCacti: [],
-        removedLoot: [],
-        removedCoins: []
+        clients: new Set([ws]),
+        players: { [ws.playerId]: playerObj },
+        lastActivity: Date.now()
       };
       rooms.set(code, room);
-      activeRoomCode = code;
+      ws.roomCode = code;
 
       ws.send(JSON.stringify({
         type: "roomCreated",
-        id: playerId,
+        id: ws.playerId,
         roomCode: code,
         seed,
-        isHost: true,
-        players: { [playerId]: playerObj }
+        players: room.players
       }));
-      return;
-    }
-
-    if (data.type === "joinRoom") {
+    } else if (data.type === "joinRoom") {
       const code = String(data.roomCode || "").trim().toUpperCase();
       const room = rooms.get(code);
       if (!room) {
-        ws.send(JSON.stringify({ type: "roomError", message: "Room code not found." }));
-        return;
+        return ws.send(JSON.stringify({ type: "roomError", message: "Room not found." }));
       }
-      activeRoomCode = code;
+      if (room.clients.size >= 20) {
+        return ws.send(JSON.stringify({ type: "roomError", message: "Room is full." }));
+      }
+
+      removePlayerFromRoom(ws);
+      room.lastActivity = Date.now();
       const playerObj = {
-        id: playerId,
+        id: ws.playerId,
         name: String(data.name || "Survivor").slice(0, 16),
         skin: data.skin || "default",
         fistItem: data.fistItem || "none",
-        x: 0,
-        y: 0,
-        vx: 0,
-        vy: 0,
+        x: 5400,
+        y: 5400,
         angle: 0,
         weapon: "fists",
         layer: "surface",
@@ -118,115 +138,109 @@ wss.on("connection", (ws) => {
         armor: 0,
         invisTimer: 0
       };
-      room.clients.set(playerId, { ws, player: playerObj });
-
-      const playersSnapshot = {};
-      for (const [id, entry] of room.clients.entries()) {
-        playersSnapshot[id] = entry.player;
-      }
+      room.clients.add(ws);
+      room.players[ws.playerId] = playerObj;
+      ws.roomCode = code;
 
       ws.send(JSON.stringify({
         type: "roomJoined",
-        id: playerId,
+        id: ws.playerId,
         roomCode: code,
         seed: room.seed,
-        isHost: room.hostId === playerId,
-        players: playersSnapshot,
-        worldState: {
-          destroyedCrates: room.destroyedCrates,
-          destroyedCacti: room.destroyedCacti,
-          removedLoot: room.removedLoot,
-          removedCoins: room.removedCoins
-        }
+        players: room.players
       }));
 
-      broadcastToRoom(room, { type: "playerJoined", player: playerObj }, playerId);
-      return;
-    }
+      broadcast(room, JSON.stringify({ type: "playerJoined", player: playerObj }), ws);
+    } else if (data.type === "update") {
+      const room = rooms.get(ws.roomCode);
+      if (!room || !room.players[ws.playerId]) return;
+      room.lastActivity = Date.now();
 
-    const room = activeRoomCode ? rooms.get(activeRoomCode) : null;
-    if (!room) return;
-    const senderEntry = room.clients.get(playerId);
+      const stored = room.players[ws.playerId];
+      const delta = { id: ws.playerId };
+      let changed = false;
 
-    if (data.type === "update" && senderEntry) {
-      Object.assign(senderEntry.player, {
-        name: data.name || senderEntry.player.name,
-        x: data.x,
-        y: data.y,
-        vx: data.vx || 0,
-        vy: data.vy || 0,
-        angle: data.angle,
-        skin: data.skin,
-        fistItem: data.fistItem,
-        weapon: data.weapon,
-        layer: data.layer,
-        hp: data.hp,
-        armor: data.armor,
-        invisTimer: data.invisTimer || 0
-      });
-      broadcastToRoom(room, { type: "playerMoved", player: senderEntry.player }, playerId);
+      // Only relay fields that actually changed to minimize Render bandwidth
+      const fields = ["name", "x", "y", "angle", "skin", "fistItem", "weapon", "layer", "hp", "armor", "invisTimer"];
+      for (const key of fields) {
+        if (data[key] !== undefined && data[key] !== stored[key]) {
+          stored[key] = data[key];
+          delta[key] = data[key];
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        broadcast(room, JSON.stringify({ type: "playerMoved", player: delta }), ws);
+      }
     } else if (data.type === "shoot") {
-      broadcastToRoom(room, {
+      const room = rooms.get(ws.roomCode);
+      if (!room) return;
+      room.lastActivity = Date.now();
+      broadcast(room, JSON.stringify({
         type: "playerShot",
-        id: playerId,
+        id: ws.playerId,
         x: data.x,
         y: data.y,
         angle: data.angle,
         weapon: data.weapon,
-        layer: data.layer
-      }, playerId);
+        layer: data.layer || "surface"
+      }), ws);
+    } else if (data.type === "placePresent") {
+      const room = rooms.get(ws.roomCode);
+      if (!room) return;
+      broadcast(room, JSON.stringify({
+        type: "placePresent",
+        id: ws.playerId,
+        x: data.x,
+        y: data.y,
+        layer: data.layer || "surface"
+      }), ws);
     } else if (data.type === "hitPlayer") {
-      const target = room.clients.get(data.targetId);
-      if (target && target.ws.readyState === WebSocket.OPEN) {
-        target.ws.send(JSON.stringify({
-          type: "playerDamaged",
-          attackerId: playerId,
-          attackerName: senderEntry ? senderEntry.player.name : "Player",
-          damage: data.damage,
-          effect: data.effect,
-          weaponName: data.weaponName,
-          isBullet: data.isBullet,
-          knockbackAngle: data.knockbackAngle
-        }));
+      const room = rooms.get(ws.roomCode);
+      if (!room) return;
+      const attacker = room.players[ws.playerId];
+      for (const client of room.clients) {
+        if (client.playerId === data.targetId && client.readyState === WebSocket.OPEN) {
+          client.send(JSON.stringify({
+            type: "playerDamaged",
+            attackerId: ws.playerId,
+            attackerName: attacker ? attacker.name : "Player",
+            damage: data.damage,
+            effect: data.effect,
+            weaponName: data.weaponName,
+            isBullet: data.isBullet,
+            knockbackAngle: data.knockbackAngle
+          }));
+          break;
+        }
       }
     } else if (data.type === "pvpEliminated") {
-      broadcastToRoom(room, {
+      const room = rooms.get(ws.roomCode);
+      if (!room) return;
+      const victim = room.players[ws.playerId];
+      broadcast(room, JSON.stringify({
         type: "pvpKillAnnounce",
         killerId: data.killerId,
-        killerName: data.killerName,
-        victimId: playerId,
-        victimName: senderEntry ? senderEntry.player.name : "Player",
-        weaponName: data.weaponName
-      });
-    } else if (data.type === "worldEvent") {
-      if (data.event === "crateBroken" && data.uid) {
-        if (!room.destroyedCrates.includes(data.uid)) room.destroyedCrates.push(data.uid);
-      } else if (data.event === "cactusBroken" && data.uid) {
-        if (!room.destroyedCacti.includes(data.uid)) room.destroyedCacti.push(data.uid);
-      } else if (data.event === "lootTaken" && data.uid) {
-        if (!room.removedLoot.includes(data.uid)) room.removedLoot.push(data.uid);
-      } else if (data.event === "coinTaken" && data.uid) {
-        if (!room.removedCoins.includes(data.uid)) room.removedCoins.push(data.uid);
-      }
-      broadcastToRoom(room, { type: "worldEvent", id: playerId, ...data }, playerId);
-    } else if (data.type === "zoneSync" && room.hostId === playerId) {
-      broadcastToRoom(room, { type: "zoneSync", zone: data.zone }, playerId);
+        killerName: data.killerName || "Player",
+        victimName: victim ? victim.name : "Player",
+        weaponName: data.weaponName || "Weapon"
+      }));
     } else if (data.type === "leaveRoom") {
-      room.clients.delete(playerId);
-      broadcastToRoom(room, { type: "playerLeft", id: playerId });
-      if (room.hostId === playerId) assignNewHost(room);
-      activeRoomCode = null;
+      removePlayerFromRoom(ws);
     }
   });
 
-  ws.on("close", () => {
-    if (!activeRoomCode) return;
-    const room = rooms.get(activeRoomCode);
-    if (!room) return;
-    room.clients.delete(playerId);
-    broadcastToRoom(room, { type: "playerLeft", id: playerId });
-    if (room.hostId === playerId) assignNewHost(room);
-  });
+  ws.on("close", () => removePlayerFromRoom(ws));
 });
 
-server.listen(PORT, () => console.log("Server listening on port", PORT));
+// Keep connections alive on Render's proxy
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.isAlive) return ws.terminate();
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 25000);
+
+server.listen(PORT, () => console.log(`Server listening on port ${PORT}`));
