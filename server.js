@@ -82,6 +82,9 @@ wss.on("connection", (ws) => {
       }
       ws.roomCode = code;
       room.clients.add(ws);
+      if (!room.players[room.hostId]) {
+        room.hostId = ws.playerId;
+      }
       const playerObj = {
         id: ws.playerId,
         name: String(data.name || "Survivor").slice(0, 16),
@@ -108,7 +111,7 @@ wss.on("connection", (ws) => {
       return;
     }
 
-    const room = rooms.get(ws.roomCode);
+    const room = rooms.get(ws.roomCode || String(data.roomCode || "").trim().toUpperCase());
     if (!room) return;
 
     if (data.type === "update") {
