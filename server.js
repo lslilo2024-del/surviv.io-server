@@ -41,10 +41,12 @@ wss.on("connection", (ws) => {
     if (data.type === "createRoom") {
       const code = generateRoomCode();
       const seed = Math.floor(Math.random() * 2147483640) + 1;
+      const isCampers = !!data.isCampers;
+      const defaultCoord = isCampers ? 1350 : 5400;
       const playerObj = {
         id: ws.playerId,
         name: String(data.name || "Survivor").slice(0, 16),
-        x: 5400, y: 5400, angle: 0,
+        x: defaultCoord, y: defaultCoord, angle: 0,
         skin: data.skin || "default",
         fistItem: data.fistItem || "none",
         weapon: "fists", layer: "surface", hp: 200, armor: 0, invisTimer: 0
@@ -52,6 +54,7 @@ wss.on("connection", (ws) => {
       const room = {
         code,
         seed,
+        isCampers,
         hostId: ws.playerId,
         clients: new Set([ws]),
         players: { [ws.playerId]: playerObj },
@@ -68,6 +71,7 @@ wss.on("connection", (ws) => {
         hostId: room.hostId,
         roomCode: code,
         seed,
+        isCampers: room.isCampers,
         players: room.players
       }));
       return;
@@ -85,10 +89,11 @@ wss.on("connection", (ws) => {
       if (!room.players[room.hostId]) {
         room.hostId = ws.playerId;
       }
+      const defaultCoord = room.isCampers ? 1350 : 5400;
       const playerObj = {
         id: ws.playerId,
         name: String(data.name || "Survivor").slice(0, 16),
-        x: 5400, y: 5400, angle: 0,
+        x: defaultCoord, y: defaultCoord, angle: 0,
         skin: data.skin || "default",
         fistItem: data.fistItem || "none",
         weapon: "fists", layer: "surface", hp: 200, armor: 0, invisTimer: 0
@@ -101,6 +106,7 @@ wss.on("connection", (ws) => {
         hostId: room.hostId,
         roomCode: code,
         seed: room.seed,
+        isCampers: !!room.isCampers,
         players: room.players,
         brokenCrates: room.brokenCrates,
         spawnedLoot: room.spawnedLoot,
