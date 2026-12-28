@@ -41,12 +41,12 @@ wss.on("connection", (ws) => {
     if (data.type === "createRoom") {
       const code = generateRoomCode();
       const seed = Math.floor(Math.random() * 2147483640) + 1;
-      const isCampers = !!data.isCampers;
-      const defaultCoord = isCampers ? 1350 : 5400;
+      const isCampers = Boolean(data.isCampers);
+      const spawnCoord = isCampers ? 1350 : 5400;
       const playerObj = {
         id: ws.playerId,
         name: String(data.name || "Survivor").slice(0, 16),
-        x: defaultCoord, y: defaultCoord, angle: 0,
+        x: spawnCoord, y: spawnCoord, angle: 0,
         skin: data.skin || "default",
         fistItem: data.fistItem || "none",
         weapon: "fists", layer: "surface", hp: 200, armor: 0, invisTimer: 0
@@ -59,6 +59,8 @@ wss.on("connection", (ws) => {
         clients: new Set([ws]),
         players: { [ws.playerId]: playerObj },
         brokenCrates: [],
+        brokenNodes: [],
+        structures: [],
         spawnedLoot: [],
         pickedLoot: [],
         zoneState: null
@@ -89,11 +91,11 @@ wss.on("connection", (ws) => {
       if (!room.players[room.hostId]) {
         room.hostId = ws.playerId;
       }
-      const defaultCoord = room.isCampers ? 1350 : 5400;
+      const spawnCoord = room.isCampers ? 1350 : 5400;
       const playerObj = {
         id: ws.playerId,
         name: String(data.name || "Survivor").slice(0, 16),
-        x: defaultCoord, y: defaultCoord, angle: 0,
+        x: spawnCoord, y: spawnCoord, angle: 0,
         skin: data.skin || "default",
         fistItem: data.fistItem || "none",
         weapon: "fists", layer: "surface", hp: 200, armor: 0, invisTimer: 0
@@ -106,9 +108,11 @@ wss.on("connection", (ws) => {
         hostId: room.hostId,
         roomCode: code,
         seed: room.seed,
-        isCampers: !!room.isCampers,
+        isCampers: Boolean(room.isCampers),
         players: room.players,
         brokenCrates: room.brokenCrates,
+        brokenNodes: room.brokenNodes,
+        structures: room.structures,
         spawnedLoot: room.spawnedLoot,
         pickedLoot: room.pickedLoot,
         zoneState: room.zoneState
@@ -161,6 +165,15 @@ wss.on("connection", (ws) => {
       }
     } else if (data.type === "crateBroken") {
       room.brokenCrates.push({ x: data.x, y: data.y, layer: data.layer, lootType: data.lootType });
+      broadcast(room, JSON.stringify({ ...data, id: ws.playerId }), ws);
+    } else if (data.type === "nodeBroken") {
+      room.brokenNodes.push({ kind: data.kind, x: data.x, y: data.y });
+      broadcast(room, JSON.stringify({ ...data, id: ws.playerId }), ws);
+    } else if (data.type === "placeStructure") {
+      if (data.structure) room.structures.push(data.structure);
+      broadcast(room, JSON.stringify({ ...data, id: ws.playerId }), ws);
+    } else if (data.type === "destroyStructure") {
+      room.structures = room.structures.filter(s => s.uid !== data.uid);
       broadcast(room, JSON.stringify({ ...data, id: ws.playerId }), ws);
     } else if (data.type === "lootSpawned") {
       room.spawnedLoot.push({ x: data.x, y: data.y, layer: data.layer, lootType: data.lootType });
